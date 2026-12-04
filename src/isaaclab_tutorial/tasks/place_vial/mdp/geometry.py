@@ -2,6 +2,7 @@
 
 import torch
 
+
 def quat_conjugate_xyzw(quat: torch.Tensor) -> torch.Tensor:
     """Return the conjugate of an XYZW quaternion."""
     return torch.cat((-quat[..., :3], quat[..., 3:]), dim=-1)

@@ -458,7 +458,7 @@ def _jaw_support_sensor(link: str) -> ContactSensorCfg:
 
 @configclass
 class SO101SceneCfg(InteractiveSceneCfg):
-    """One SO-101, one vial, one rack, and a desk; sim2real adds the gray mat and jaw/support contact sensing."""
+    """One SO-101, one vial, one basket, and a desk; sim2real adds the gray mat and jaw/support contact sensing."""
 
     # BEGIN lesson-02-robot
     robot = SO101_CFG.replace(
@@ -490,7 +490,7 @@ class SO101SceneCfg(InteractiveSceneCfg):
         init_state=AssetBaseCfg.InitialStateCfg(pos=(0.22, 0.0, 0.032), rot=(0.0, 0.0, 0.7071068, 0.7071068)),
     )
 
-    # Add the vial, rack, desk, and contact sensors in lesson 03.
+    # Add the vial, basket, desk, and contact sensors in lesson 03.
     vial = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/Vial",
         spawn=VialSpawnCfg(
@@ -535,17 +535,15 @@ class SO101SceneCfg(InteractiveSceneCfg):
     fixed_jaw_support = preset(default=None, sim2real=_jaw_support_sensor("gripper"))
     moving_jaw_support = preset(default=None, sim2real=_jaw_support_sensor("moving_jaw_so101_v1"))
 
-   # TODO: make the rack into a basket object by hollowing the middle and deleting the separators.
-   # The current rack is a solid block with holes, so the vial can only be placed in the holes.
-    rack = RigidObjectCfg(
-        prim_path="{ENV_REGEX_NS}/Rack",
+    basket = RigidObjectCfg(
+        prim_path="{ENV_REGEX_NS}/Basket",
         spawn=sim_utils.UsdFileCfg(usd_path=str(RACK_USD), func=_spawn_usd_with_contact_material),
         init_state=RigidObjectCfg.InitialStateCfg(pos=(0.18, 0.08, 0.04)),
     )
 
-    vial_rack_contact = ContactSensorCfg(
+    vial_basket_contact = ContactSensorCfg(
         prim_path="{ENV_REGEX_NS}/Vial",
-        filter_prim_paths_expr=["{ENV_REGEX_NS}/Rack"],
+        filter_prim_paths_expr=["{ENV_REGEX_NS}/Basket"],
         history_length=4,
     )
     # END lesson-03-objects
@@ -610,8 +608,7 @@ class PolicyStateGroupCfg(ObsGroup):
         params={"body_asset_cfg": SceneEntityCfg("vial"), "base_asset_cfg": SceneEntityCfg("robot")},
     )
 
-    # TODO: rereference the new simplified function
-    vial_in_rack = ObsTerm(func=mdp.vial_in_rack_frame)
+    vial_in_basket = ObsTerm(func=mdp.vial_in_basket_frame)
     # placement = ObsTerm(func=mdp.placement_features)
     # Latched milestones make the once-per-episode milestone rewards Markov.
 # END lesson-05-policy-observations

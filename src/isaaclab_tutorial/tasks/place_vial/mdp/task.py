@@ -1,4 +1,4 @@
-"""Vial, rack and gripper quantities shared by the observation, reward and termination terms."""
+"""Vial, basket and gripper quantities shared by the observation, reward and termination terms."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from .geometry import cylinder_lowest_offset, rack_local_position
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
 
-# Task geometry [m]. Rack quantities use the rack frame, whose origin is the first opening.
+# Task geometry [m]. Basket quantities use the basket asset's root frame (a corner opening of the authored mesh).
 VIAL_REST_HEIGHT = 0.052
 """Root height of a vial lying on the desk."""
 
@@ -25,9 +25,13 @@ VIAL_GRASP_OFFSET = (0.0, 0.0, 0.093145)
 FIXED_FINGERTIP_OFFSET = (-0.01289, -0.00022, -0.0986)
 MOVING_FINGERTIP_OFFSET = (-0.0068, -0.0766, 0.0189)
 
-RACK_RIM_HEIGHT = 0.073
-RACK_CLEARANCE_HEIGHT = RACK_RIM_HEIGHT + 0.008
-"""A vial whose lowest point is this high above the rack base has been lifted clear of the rack."""
+BASKET_RIM_HEIGHT = 0.073
+BASKET_CLEARANCE_HEIGHT = BASKET_RIM_HEIGHT + 0.008
+"""A vial whose lowest point is this high above the basket base has been lifted clear of the rim."""
+BASKET_CENTER = (0.0302, 0.0301)
+"""Basket-local XY centre of the interior."""
+BASKET_INNER_HALF_EXTENT = 0.054
+"""Half width of the square interior, inside the 6 mm walls."""
 
 
 def contact_force(env: ManagerBasedRLEnv, sensor_name: str) -> torch.Tensor:
@@ -71,21 +75,26 @@ def vial_height(env: ManagerBasedRLEnv) -> torch.Tensor:
     return env.scene["vial"].data.root_pos_w.torch[:, 2] - env.scene.env_origins[:, 2]
 
 
-# TODO: the simplified basket placement task only needs to know if the vial is in the right area, so
-# the following functions can be simplified to ignore the rack frame and holes, and just check if the vial is
-# above the commanded basket area, in arbitrary orientation. The rack frame and holes are not used. (The basket is a single hole,
-# so the nearest hole distance is not needed, and the uprightness is not needed either, only to assert the settled vial being in the "hole".)
-def vial_in_rack(env: ManagerBasedRLEnv) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Rack-local vial root position, rack-local vial axis, and the vial's lowest rack-local height."""
-    vial, rack = env.scene["vial"], env.scene["rack"]
+def vial_in_basket(env: ManagerBasedRLEnv) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Basket-local vial root position, basket-local vial axis, and the vial's lowest basket-local height."""
+    vial, basket = env.scene["vial"], env.scene["basket"]
     vial_pos, vial_quat = vial.data.root_pos_w.torch, vial.data.root_quat_w.torch
-    rack_pos, rack_quat = rack.data.root_pos_w.torch, rack.data.root_quat_w.torch
-    position = rack_local_position(vial_pos, rack_pos, rack_quat)
+    basket_pos, basket_quat = basket.data.root_pos_w.torch, basket.data.root_quat_w.torch
+    position = rack_local_position(vial_pos, basket_pos, basket_quat)
     axis = quat_apply_inverse(
-        rack_quat, quat_apply(vial_quat, vial_pos.new_tensor((0.0, 0.0, 1.0)).expand_as(vial_pos))
+        basket_quat, quat_apply(vial_quat, vial_pos.new_tensor((0.0, 0.0, 1.0)).expand_as(vial_pos))
     )
     lowest = position[:, 2] + cylinder_lowest_offset(axis[:, 2], VIAL_AXIS_MIN, VIAL_AXIS_MAX, VIAL_RADIUS)
     return position, axis, lowest
+
+
+def vial_basket_offset(position: torch.Tensor, axis: torch.Tensor) -> torch.Tensor:
+    """XY offset [m] of the vial's mid-point from the basket centre, in any vial orientation: (N, 2).
+
+    The vial is over the interior when ``offset.abs().amax(-1) < BASKET_INNER_HALF_EXTENT``.
+    """
+    midpoint = position + 0.5 * (VIAL_AXIS_MIN + VIAL_AXIS_MAX) * axis
+    return midpoint[:, :2] - midpoint.new_tensor(BASKET_CENTER)
 
 
 def gripper_openness(env: ManagerBasedRLEnv) -> torch.Tensor:

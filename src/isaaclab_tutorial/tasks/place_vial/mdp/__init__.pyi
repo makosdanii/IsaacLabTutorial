@@ -16,7 +16,7 @@ __all__ = [
     "randomize_wrist_camera_mount",
     "success",
     "vial_dropped",
-    "vial_in_rack_frame",
+    "vial_in_basket_frame",
     "wrist_rgb",
     "abnormal_robot_state",
     "body_state_b",
@@ -40,7 +40,7 @@ from .observations import (
     joint_target,
     placement_features,
     progress_flags,
-    vial_in_rack_frame,
+    vial_in_basket_frame,
     wrist_rgb,
 )
 from .rewards import approach_progress, held_goal, jaw_support_force, milestones, success

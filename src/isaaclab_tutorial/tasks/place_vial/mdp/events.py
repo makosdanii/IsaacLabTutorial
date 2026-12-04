@@ -91,7 +91,7 @@ class ResetFromDataset(ManagerTermBase):
         def uniform(shape, bound):
             return torch.empty(shape, device=env.device).uniform_(-bound, bound) * home
 
-        rack_pose = env.scene["rack"].data.default_root_pose.torch[ids].clone()
+        rack_pose = env.scene["basket"].data.default_root_pose.torch[ids].clone()
         rack_pose[:, :2] += uniform((n, 2), home_rack_position_noise)
         rack_pose[:, 3:] = quat_mul(_yaw_quat(uniform((n, 1), home_rack_yaw_noise)[:, 0]), rack_pose[:, 3:])
         vial_pose = states["vial_pose"].clone()
@@ -104,7 +104,7 @@ class ResetFromDataset(ManagerTermBase):
             vial_pose[redraw, :2] = states["vial_pose"][redraw, :2] + uniform((n, 2), home_position_noise)[redraw]
         else:
             vial_pose[redraw, :2] = states["vial_pose"][redraw, :2]
-            rack_pose[redraw] = env.scene["rack"].data.default_root_pose.torch[ids[redraw]]
+            rack_pose[redraw] = env.scene["basket"].data.default_root_pose.torch[ids[redraw]]
 
         if "support" in env.scene.keys():  # noqa: SIM118 (InteractiveScene has no __contains__)
             # The 5 mm kinematic mat overlaps the desk; its exposed height spans bare desk to full mat.
@@ -132,7 +132,7 @@ class ResetFromDataset(ManagerTermBase):
             if not hasattr(env, attribute):
                 setattr(env, attribute, value.new_zeros((env.num_envs, *value.shape[1:])))
             getattr(env, attribute)[ids] = value
-        for name, pose in (("vial", vial_pose), ("rack", rack_pose)):
+        for name, pose in (("vial", vial_pose), ("basket", rack_pose)):
             pose = pose.clone()
             pose[:, :3] += env.scene.env_origins[ids]
             env.scene[name].write_root_pose_to_sim_index(root_pose=pose, env_ids=ids)

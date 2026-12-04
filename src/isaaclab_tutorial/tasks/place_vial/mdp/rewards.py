@@ -9,15 +9,19 @@ import torch
 
 from isaaclab.managers import ManagerTermBase, RewardTermCfg
 
-from .geometry import symmetric_axial_keypoint_error
 from .progress import placement_progress
-from .task import VIAL_AXIS_MAX, VIAL_AXIS_MIN, contact_force, grasp_center_w, vial_grasp_point_w, vial_in_rack
+from .task import (
+    BASKET_INNER_HALF_EXTENT,
+    BASKET_RIM_HEIGHT,
+    contact_force,
+    grasp_center_w,
+    vial_basket_offset,
+    vial_grasp_point_w,
+    vial_in_basket,
+)
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
-
-HELD_INSERTION_TARGET = (0.0, 0.0, 0.060)
-"""Rack-local hole-relative root position at the end of a held insertion; gravity finishes the travel."""
 
 
 class approach_progress(ManagerTermBase):
@@ -45,29 +49,25 @@ class approach_progress(ManagerTermBase):
         return torch.where(placement_progress(env).grasped, 0.0, progress.nan_to_num(0.0))
 
 
-# TODO: Insertion pose is arbitrary, as long as the vial is held so it's not bumping into the rim of the basket,
-# when grasped and lifted. So reward should score the rim being untouched by the vial while, not the vials orintation 
-def held_goal(env: ManagerBasedRLEnv, std: float = 0.10) -> torch.Tensor:
-    """Bring the held vial to the insertion pose above the closest hole, until it is inserted.
+def held_goal(env: ManagerBasedRLEnv, std: float = 0.10, contact_threshold: float = 1.0) -> torch.Tensor:
+    """Carry the held vial over the basket interior, in any orientation, until it is released there.
 
-    There is deliberately no equivalent bump around the vial before the grasp: a policy whose grasp is still
-    unreliable learns to hover in it instead of attempting the grasp.
+    Pays ``exp(-d / std)`` for the horizontal distance ``d`` of the vial's mid-point from the basket centre, but only
+    while the vial cannot hit the rim (its lowest point is above the rim, or it is over the interior) and it does not
+    touch the basket. There is deliberately no equivalent bump around the vial before the grasp: a policy whose grasp
+    is still unreliable learns to hover in it instead of attempting the grasp.
     """
-    position, axis, _ = vial_in_rack(env)
-    error = symmetric_axial_keypoint_error(
-        hole_relative_positions(position),
-        axis.unsqueeze(1),
-        position.new_tensor(HELD_INSERTION_TARGET),
-        position.new_tensor((0.0, 0.0, 1.0)),
-        VIAL_AXIS_MIN,
-        VIAL_AXIS_MAX,
-    ).amin(dim=-1)
+    position, axis, lowest = vial_in_basket(env)
+    offset = vial_basket_offset(position, axis)
+    clear = (lowest >= BASKET_RIM_HEIGHT) | (offset.abs().amax(dim=-1) < BASKET_INNER_HALF_EXTENT)
+    untouched = contact_force(env, "vial_basket_contact") < contact_threshold
+    reward = torch.exp(-torch.linalg.vector_norm(offset, dim=-1) / std) * (clear & untouched)
     progress = placement_progress(env)
-    return torch.where(progress.grasped & ~progress.inserted, torch.exp(-error / std), 0.0)
+    return torch.where(progress.grasped & ~progress.released, reward, 0.0)
 
 
 class milestones(ManagerTermBase):
-    """Pay grasp, lift and insertion once per episode, in the ratio 1:2:4.
+    """Pay grasp, lift and release over the basket once per episode, in the ratio 1:2:4.
 
     Milestones present on the first step after a reset (restored from the reset dataset) are not paid.
     """
@@ -84,7 +84,7 @@ class milestones(ManagerTermBase):
 
     def __call__(self, env: ManagerBasedRLEnv) -> torch.Tensor:
         progress = placement_progress(env)
-        reached = torch.stack((progress.grasped, progress.lifted, progress.inserted), dim=-1)
+        reached = torch.stack((progress.grasped, progress.lifted, progress.released), dim=-1)
         reward = ((reached & ~self.paid).float() * reached.new_tensor((1.0, 2.0, 4.0), dtype=torch.float32)).sum(-1)
         reward = torch.where(self.started, reward, 0.0)
         self.paid = reached.clone()

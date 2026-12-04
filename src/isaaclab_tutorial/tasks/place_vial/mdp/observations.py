@@ -11,7 +11,7 @@ from isaaclab.managers import ManagerTermBase, ObservationTermCfg, SceneEntityCf
 from isaaclab.utils.images import CameraFrameStack
 
 from .progress import placement_progress
-from .task import jaw_contacts, nearest_hole_distance, vial_in_rack, vial_upright
+from .task import jaw_contacts, vial_basket_offset, vial_in_basket
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -34,23 +34,24 @@ def encoder_joint_target(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> t
     return joint_target(env, asset_cfg) + getattr(env, "_so101_encoder_bias", 0.0)
 
 
-def vial_in_rack_frame(env: ManagerBasedRLEnv) -> torch.Tensor:
-    """Vial root position in the rack frame [m]."""
-    return vial_in_rack(env)[0]
+def vial_in_basket_frame(env: ManagerBasedRLEnv) -> torch.Tensor:
+    """Vial root position in the basket frame [m]."""
+    return vial_in_basket(env)[0]
 
 
 # TODO: only for future prototypes to optimize placement in the new bucket, no modification YET
 def placement_features(env: ManagerBasedRLEnv) -> torch.Tensor:
-    """Distance to the nearest hole, lowest vial point above the rack, uprightness, and vial speed."""
-    position, _, lowest = vial_in_rack(env)
+    """Horizontal distance to the basket centre, lowest vial point above the basket base, |axis z|, and vial speed."""
+    position, axis, lowest = vial_in_basket(env)
     speed = torch.linalg.vector_norm(env.scene["vial"].data.root_lin_vel_w.torch, dim=-1)
-    return torch.stack((nearest_hole_distance(position), lowest, vial_upright(env), speed), dim=-1)
+    distance = torch.linalg.vector_norm(vial_basket_offset(position, axis), dim=-1)
+    return torch.stack((distance, lowest, axis[:, 2].abs(), speed), dim=-1)
 
 
 def progress_flags(env: ManagerBasedRLEnv) -> torch.Tensor:
-    """Latched grasp, lift and insertion milestones, which make the once-per-episode rewards Markov."""
+    """Latched grasp, lift and release milestones, which make the once-per-episode rewards Markov."""
     progress = placement_progress(env)
-    return torch.stack((progress.grasped, progress.lifted, progress.inserted), dim=-1).float()
+    return torch.stack((progress.grasped, progress.lifted, progress.released), dim=-1).float()
 
 
 def jaw_contact_flags(env: ManagerBasedRLEnv) -> torch.Tensor:

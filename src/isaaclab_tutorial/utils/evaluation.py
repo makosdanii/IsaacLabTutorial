@@ -55,20 +55,19 @@ def _install_episode_counter(target: int) -> list[str]:
             with checkpoint.open("rb") as stream:
                 checkpoint_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
     counts = dict.fromkeys(
-        ("episodes", "successes", "grasped", "lifted", "inserted", "vial_lost", "timed_out", "unsafe_rack_contact"), 0
+        ("episodes", "successes", "grasped", "lifted", "released", "vial_lost", "timed_out", "missed"), 0
     )
-    sums = {"peak_rack_force": 0.0, "time_to_success": 0.0}
-    max_rack_force = 0.0
+    sums = {"peak_basket_force": 0.0, "time_to_success": 0.0}
+    max_basket_force = 0.0
     counted: torch.Tensor | None = None
     initial_rows: list[int] | None = None
     initial_poses: list[list[float]] | None = None
     outcomes: list[dict] = []
     initial_conditions: dict = {}
-    successes_by_hole = [0, 0, 0, 0]
     runtime = None
 
     def counted_step(self, actions):
-        nonlocal counted, max_rack_force, initial_rows, initial_poses, runtime
+        nonlocal counted, max_basket_force, initial_rows, initial_poses, runtime
         if runtime is None:
             manager = getattr(getattr(self.unwrapped, "sim", None), "physics_manager", None)
             forward = getattr(manager, "forward", None)
@@ -76,7 +75,7 @@ def _install_episode_counter(target: int) -> list[str]:
             step_code = getattr(getattr(self.unwrapped, "step", None), "__code__", None)
             cfg = getattr(self.unwrapped, "cfg", None)
             runtime = {
-                "success_criterion": "any_rack_hole_v1",
+                "success_criterion": "basket_release_v1",
                 "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
                 "first_step_utc": datetime.now(UTC).isoformat(),
                 "physics_forward": getattr(forward, "__qualname__", None),
@@ -161,12 +160,8 @@ def _install_episode_counter(target: int) -> list[str]:
 
         env = self.unwrapped
         success = env.termination_manager.get_term("success")[done_ids]
-        terminal_hole = getattr(env, "_so101_terminal_hole", None)
-        if terminal_hole is not None:
-            for hole in terminal_hole[done_ids][success].tolist():
-                successes_by_hole[hole] += 1
         progress = env._so101_terminal_progress[done_ids]
-        peak_force = env._so101_terminal_max_rack_force[done_ids]
+        peak_force = env._so101_terminal_max_basket_force[done_ids]
         support_force = getattr(env, "_so101_terminal_max_support_force", None)
         support_time = getattr(env, "_so101_terminal_support_contact_time", None)
         if support_force is not None:
@@ -177,16 +172,16 @@ def _install_episode_counter(target: int) -> list[str]:
         counts["successes"] += int(success.sum())
         counts["grasped"] += int(progress[:, 0].sum())
         counts["lifted"] += int(progress[:, 1].sum())
-        counts["inserted"] += int(progress[:, 2].sum())
-        counts["unsafe_rack_contact"] += int(progress[:, 3].sum())
+        counts["released"] += int(progress[:, 2].sum())
+        counts["missed"] += int(progress[:, 3].sum())
         vial_lost = env.termination_manager.get_term("vial_dropped") | env.termination_manager.get_term(
             "vial_out_of_bounds"
         )
         counts["vial_lost"] += int(vial_lost[done_ids].sum())
         counts["timed_out"] += int(env.termination_manager.get_term("time_out")[done_ids].sum())
-        sums["peak_rack_force"] += float(peak_force.sum())
+        sums["peak_basket_force"] += float(peak_force.sum())
         sums["time_to_success"] += float(env._so101_terminal_time_to_success_s[done_ids][success].sum())
-        max_rack_force = max(max_rack_force, float(peak_force.max()))
+        max_basket_force = max(max_basket_force, float(peak_force.max()))
         if os.environ.get("SO101_EVALUATION_OUTPUT"):
             for index, env_id in enumerate(done_ids.tolist()):
                 outcomes.append(
@@ -195,11 +190,11 @@ def _install_episode_counter(target: int) -> list[str]:
                         "reset_row": initial_rows[env_id] if initial_rows is not None else None,
                         "initial_vial_pose": initial_poses[env_id] if initial_poses is not None else None,
                         "success": bool(success[index]),
-                        **({"hole_index": int(terminal_hole[env_id])} if terminal_hole is not None else {}),
                         "grasped": bool(progress[index, 0]),
                         "lifted": bool(progress[index, 1]),
-                        "inserted": bool(progress[index, 2]),
-                        "peak_rack_force_n": float(peak_force[index]),
+                        "released": bool(progress[index, 2]),
+                        "missed": bool(progress[index, 3]),
+                        "peak_basket_force_n": float(peak_force[index]),
                         **(
                             {
                                 "peak_jaw_support_force_n": float(support_force[env_id]),
@@ -220,16 +215,14 @@ def _install_episode_counter(target: int) -> list[str]:
                 "success_rate": successes / episodes,
                 "grasp_rate": counts["grasped"] / episodes,
                 "lift_rate": counts["lifted"] / episodes,
-                "insertion_rate": counts["inserted"] / episodes,
+                "release_rate": counts["released"] / episodes,
                 "vial_lost_rate": counts["vial_lost"] / episodes,
                 "timeout_rate": counts["timed_out"] / episodes,
-                "unsafe_rack_contact_rate": counts["unsafe_rack_contact"] / episodes,
-                "mean_peak_rack_contact_force_n": sums["peak_rack_force"] / episodes,
-                "max_rack_contact_force_n": max_rack_force,
+                "missed_rate": counts["missed"] / episodes,
+                "mean_peak_basket_contact_force_n": sums["peak_basket_force"] / episodes,
+                "max_basket_contact_force_n": max_basket_force,
                 "mean_time_to_success_s": sums["time_to_success"] / successes if successes else None,
             }
-            if terminal_hole is not None:
-                summary["successes_by_hole"] = successes_by_hole
             if support_force is not None:
                 summary.update(
                     mean_peak_jaw_support_force_n=sums["support_force"] / episodes,
