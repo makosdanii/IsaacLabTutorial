@@ -36,7 +36,7 @@ class InspectionObservationsCfg:
 # BEGIN lesson-04-AgentObservationsCfg
 @configclass
 class AgentObservationsCfg(JointObservationsCfg):
-    pass
+    previous_action = ObsTerm(func=mdp.last_action)
 # END lesson-04-AgentObservationsCfg
 
 
@@ -57,5 +57,6 @@ class LessonEventsCfg:
 # BEGIN lesson-04-LessonTerminationsCfg
 @configclass
 class LessonTerminationsCfg:
-    pass
+    time_out = DoneTerm(func=mdp.time_out, time_out=True)
+    unstable_robot = DoneTerm(func=mdp.abnormal_robot_state)
 # END lesson-04-LessonTerminationsCfg

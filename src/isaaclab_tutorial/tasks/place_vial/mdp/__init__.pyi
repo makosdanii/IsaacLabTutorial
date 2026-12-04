@@ -43,5 +43,14 @@ from .observations import (
     vial_in_rack_frame,
     wrist_rgb,
 )
-from .rewards import approach_progress, held_goal, jaw_support_force, milestones, success
+from .rewards import (
+    approach_progress, 
+    held_goal,
+    jaw_support_force, 
+    milestones, 
+    success, 
+    position_command_error, 
+    position_command_error_tanh, 
+    orientation_command_error,
+)
 from .terminations import placement_success, vial_dropped

@@ -31,6 +31,8 @@ import numpy as np
 import torch
 
 JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
+# Element order produced by sample_reach_command.
+COMMAND_ELEMENTS = ("x", "y", "z", "qw", "qx", "qy", "qz")
 
 
 def finish_motor_control(robot, *, hold: bool) -> None:
@@ -162,6 +164,147 @@ class VisualPolicy:
         return np.clip(measured + self.scale * self.action, self.mapping.limits[:, 0], self.mapping.limits[:, 1])
 
 
+class ReachPolicy:
+    """Wire a LEAPP bundle that already contains observation and action processing (e.g. ``isaaclab leapp export``).
+
+    Inputs are measured joint positions, joint velocities and the pose command; the single output is an absolute
+    joint-position target. Previous-action feedback is LEAPP state inside the bundle.
+    """
+
+    def __init__(self, runtime, bundle: Path, max_step: float):
+        import yaml
+
+        self.runtime, self.max_step = runtime, max_step
+        pipeline = yaml.safe_load(bundle.read_text())["pipeline"]
+        self.inputs: dict[str, tuple[str, list[int] | None]] = {}
+        for node, names in pipeline["inputs"].items():
+            descriptions = {d["name"]: d for d in runtime.nodes[node].input_descriptions}
+            for name in names:
+                kind = self._input_kind(name, descriptions[name].get("isaaclab_connection"))
+                if kind == "cmd":
+                    indices = self._command_ids(descriptions[name])
+                else:
+                    indices = self._joint_ids(descriptions[name])
+                self.inputs[f"{node}/{name}"] = (kind, indices)
+        outputs = [
+            (f"{node}/{name}", {d["name"]: d for d in runtime.nodes[node].output_descriptions}[name])
+            for node, names in pipeline["outputs"].items()
+            for name in names
+        ]
+        # Newer exports also emit the simulated PD gains (kind kp/kd). The servos run their own position loop,
+        # so those outputs carry no command for the hardware and are ignored here.
+        targets = [(key, d) for key, d in outputs if d.get("kind") not in ("kp", "kd")]
+        if len(targets) != 1 or not self._is_joint_target(targets[0][1]):
+            raise ValueError(f"Expected one joint-target output, got {[key for key, _ in outputs]}")
+        outputs = targets
+        self.output, description = outputs[0]
+        self.output_joints = self._joint_ids(description)
+        self.action = np.zeros(6)
+        self.held = np.zeros(6)
+        self.correction = np.full(6, np.inf)
+
+    @staticmethod
+    def _input_kind(name: str, connection: str | None) -> str:
+        if connection:
+            parts = connection.split(":")
+            if parts[0] == "command":
+                return "cmd"
+            if parts[0] == "state" and parts[-1] in ("joint_pos", "joint_vel"):
+                return "pos" if parts[-1] == "joint_pos" else "vel"
+        elif name.endswith(("joint_pos", "joint_vel")):
+            # Hand-annotated direct-workflow bundles may carry no connection metadata.
+            return "pos" if name.endswith("joint_pos") else "vel"
+        elif "command" in name:
+            return "cmd"
+        raise ValueError(f"Unsupported LEAPP input {name!r} ({connection})")
+
+    @staticmethod
+    def _is_joint_target(description: dict) -> bool:
+        kind = description.get("kind")
+        connection = description.get("isaaclab_connection") or ""
+        if kind is None and not connection:
+            return True  # Hand-annotated bundles may carry no metadata.
+        return kind == "target/joint/position" or "set_joint_position_target" in connection
+
+    @staticmethod
+    def _command_ids(description: dict) -> list[int] | None:
+        """Reorder sample_reach_command's (x, y, z, qw, qx, qy, qz) into the bundle's declared element order."""
+        names = description.get("element_names")
+        if not names:
+            return None  # Unlabelled: assume the sampler's order.
+        names = names[0] if isinstance(names[0], (list, tuple)) else names
+        unknown = [name for name in names if name not in COMMAND_ELEMENTS]
+        if unknown:
+            raise ValueError(f"Bundle uses command elements unknown to this controller: {unknown}")
+        return [COMMAND_ELEMENTS.index(name) for name in names]
+
+    @staticmethod
+    def _joint_ids(description: dict) -> list[int] | None:
+        names = description.get("element_names")
+        if not names:
+            return None
+        names = names[0] if isinstance(names[0], (list, tuple)) else names
+        unknown = [name for name in names if name not in JOINTS]
+        if unknown:
+            raise ValueError(f"Bundle uses joints unknown to this controller: {unknown}")
+        return [JOINTS.index(name) for name in names]
+
+    def reset(self, measured: np.ndarray) -> None:
+        """Clear the bundle's feedback state and hold the measured pose."""
+        # LEAPP zeroes its feedback tensors in place; they are inference tensors.
+        with torch.inference_mode():
+            self.runtime.reset()
+        self.held = measured.copy()
+        self.action[:] = 0
+
+    def infer(self, measured: np.ndarray, velocity: np.ndarray, command: np.ndarray) -> np.ndarray:
+        values = {"pos": measured, "vel": velocity, "cmd": command}
+        feeds = {
+            key: torch.as_tensor(values[kind] if joints is None else values[kind][joints], dtype=torch.float32)[None]
+            for key, (kind, joints) in self.inputs.items()
+        }
+        with torch.inference_mode():
+            output = self.runtime.run_policy(feeds)[self.output].detach().cpu().numpy().reshape(-1)
+        joints = self.output_joints if self.output_joints is not None else list(range(output.size))
+        if output.size != len(joints) or not np.isfinite(output).all():
+            raise ValueError("Policy returned an invalid joint target")
+        # Unclamped per-step correction the policy asks for on the joints it commands.
+        self.correction = output - measured[joints]
+        target = self.held.copy()
+        target[joints] = output
+        # The policy output is unbounded; limit each policy step around the measured pose.
+        target = np.clip(target, measured - self.max_step, measured + self.max_step)
+        self.action = target - measured
+        self.held = target
+        return self.action
+
+    def target(self, measured: np.ndarray) -> np.ndarray:
+        """Absolute target held for the policy period, as in Isaac Lab's LeappDeploymentEnv."""
+        return self.held
+
+
+def sample_reach_command(i: int) -> np.ndarray:
+    """One CommandsCfg.ee_pose goal: x mirrored from [0.1, 0.2], uniform y/z and yaw; position plus wxyz quaternion."""
+    yaw = -math.pi
+    return np.array(
+        [(
+            # rng.choice((-1.0, 1.0)) * rng.uniform(0.1, 0.2),
+            # rng.uniform(-0.15, -0.05),
+            # rng.uniform(0.13, 0.15),
+            -0.05,
+            -0.10,
+            0.15,
+            math.cos(yaw / 2),
+            0.0,
+            0.0,
+            math.sin(yaw / 2),
+    ), (-0.15, -0.10, 0.15, math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)),
+    (-0.15, -0.20, 0.15, math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)),
+    (-0.05, -0.20, 0.15, math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)),
+    (-0.05, -0.10, 0.15, math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2))], 
+    )[i]
+
+
 class LatestCamera:
     """One latest frame; receipt timestamps do not estimate USB buffering/exposure age."""
 
@@ -209,12 +352,22 @@ class LatestCamera:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bundle", type=Path, required=True, help="LEAPP YAML with adjacent contract.json")
+    parser.add_argument("--bundle", type=Path, required=True, help="LEAPP pipeline YAML")
     parser.add_argument("--joint-map", type=Path, required=True)
     parser.add_argument("--port", required=True)
-    parser.add_argument("--camera", default="/dev/video0")
-    parser.add_argument("--id", default="wowrobo_follower")
-    parser.add_argument("--duration", type=float, default=30)
+    # parser.add_argument("--camera", default="/dev/video0")
+    parser.add_argument("--id", default="first_follower_arm")
+    parser.add_argument("--duration", type=float, default=100)
+    parser.add_argument(
+        "--max-step", type=float, default=0.05, help="Largest target offset from the measured pose per policy step, rad"
+    )
+    parser.add_argument(
+        "--tolerance",
+        type=float,
+        default=0.05,
+        help="A goal is reached when every arm correction is within this fraction of --max-step",
+    )
+    parser.add_argument("--goal-timeout", type=float, default=5.0, help="Seconds before moving on to the next goal")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument(
         "--hold-at-end",
@@ -230,6 +383,12 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.duration) or args.duration <= 0:
         parser.error("duration must be positive and finite")
+    if not math.isfinite(args.max_step) or args.max_step <= 0:
+        parser.error("max-step must be positive and finite")
+    if not math.isfinite(args.tolerance) or args.tolerance <= 0:
+        parser.error("tolerance must be positive and finite")
+    if not math.isfinite(args.goal_timeout) or args.goal_timeout <= 0:
+        parser.error("goal-timeout must be positive and finite")
     if args.hold_at_end and not args.execute:
         parser.error("--hold-at-end requires --execute")
     if args.trace:
@@ -248,24 +407,25 @@ def main():
     from leapp import InferenceManager
     from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 
+    rng = np.random.default_rng()
+    i = 0
+    command = sample_reach_command(0)
+    goals = []
     torch.set_num_threads(1)
-    contract = json.loads(args.bundle.with_name("contract.json").read_text())
-    policy = VisualPolicy(
-        InferenceManager(str(args.bundle.resolve())),
-        contract,
-        mapping,
-    )
+    policy = ReachPolicy(InferenceManager(str(args.bundle.resolve())), args.bundle, args.max_step)
     robot = SO101Follower(SO101FollowerConfig(port=args.port, id=args.id, use_degrees=True))
-    camera = LatestCamera(args.camera)
+    # camera = LatestCamera(args.camera)
     elapsed_steps, missed, inference_ms = [], 0, []
     motors_configured = False
     completed = False
-    trace_steps, trace_frames, trace_frame_times = [], [], []
+    trace_steps = []
     try:
         # Bus-only connect avoids configuring/torquing the arm in the default dry run.
         robot.bus.connect()
         if not robot.is_calibrated:
-            raise RuntimeError("Robot calibration must already match its motors")
+            if not robot.calibration_fpath.is_file():
+                raise RuntimeError(f"No calibration for --id {args.id!r}: {robot.calibration_fpath} does not exist")
+            raise RuntimeError(f"Motor EEPROM does not match {robot.calibration_fpath}; recalibrate this arm")
         if map_data.get("calibration_sha256"):
             actual_hash = hashlib.sha256(robot.calibration_fpath.read_bytes()).hexdigest()
             if actual_hash != map_data["calibration_sha256"]:
@@ -281,8 +441,8 @@ def main():
             if mapping.limits[index, 0] >= mapping.limits[index, 1]:
                 raise ValueError(f"No common simulation/hardware travel for {name}")
         wait_until = time.monotonic() + 3
-        while camera.latest is None and camera.error is None and time.monotonic() < wait_until:
-            time.sleep(0.01)
+        # while camera.latest is None and camera.error is None and time.monotonic() < wait_until:
+        #     time.sleep(0.01)
         native = robot.bus.sync_read("Present_Position")
         previous = mapping.positions(native)
         target = previous.copy()
@@ -290,57 +450,71 @@ def main():
             mapping.require_in_limits(previous)
             if start_pose is not None:
                 require_start_pose(previous, start_pose)
-        policy.infer(camera.frame(), previous, np.zeros(6), target)
+        # policy.infer(camera.frame(), previous, np.zeros(6), target)
+        # Warm-up inference checks the bundle before any torque is enabled.
+        policy.reset(previous)
+        policy.infer(previous, np.zeros(6), command)
         if args.execute:
             motors_configured = True
             robot.bus.disable_torque()
             robot.bus.sync_write("Goal_Position", native)
             robot.configure()
-        policy.history.clear()
-        policy.action.fill(0)
+        policy.reset(previous)
         previous_time = time.monotonic()
         trace_start = previous_time
         end = previous_time + args.duration
-        next_tick, next_policy = previous_time, previous_time
-        while time.monotonic() < end:
-            tick = time.monotonic()
-            measured = mapping.positions(robot.bus.sync_read("Present_Position"))
-            if args.execute:
+        next_tick = previous_time
+        settle_band = args.tolerance * args.max_step
+        # One goal per outer iteration, like a training command resample; the policy state carries over.
+        while i <= 4 and time.monotonic() < end:
+            command = sample_reach_command(i)
+            goal_start = time.monotonic()
+            goal_deadline = min(goal_start + args.goal_timeout, end)
+            next_policy = goal_start
+            reached = False
+            while not reached and time.monotonic() < goal_deadline:
+                tick = time.monotonic()
+                measured = mapping.positions(robot.bus.sync_read("Present_Position"))
+                # Checked on every 120 Hz feedback step, in both dry-run and execute modes.
                 mapping.require_in_limits(measured)
-            velocity = (measured - previous) / max(tick - previous_time, 1e-6)
-            if tick >= next_policy:
-                start = time.monotonic()
-                if not args.execute:
-                    target = mapping.positions(robot.bus.sync_read("Goal_Position"))
-                policy.infer(camera.frame(), measured, velocity, target)
+                velocity = (measured - previous) / max(tick - previous_time, 1e-6)
+                if tick >= next_policy:
+                    start = time.monotonic()
+                    # policy.infer(camera.frame(), measured, velocity, target)
+                    policy.infer(measured, velocity, command)
+                    inference_ms.append(1000 * (time.monotonic() - start))
+                    # Settled: the policy asks for almost no further correction on any arm joint.
+                    reached = bool(np.all(np.abs(policy.correction) <= settle_band))
+                    target = policy.target(measured)
+                    if time.monotonic() - tick > 0.1:
+                        raise RuntimeError("Joint-feedback step exceeded 100 ms; refusing a stale command")
+                    # Servos receive a new target only when the policy produces one (30 Hz).
+                    if args.execute:
+                        sent = robot.send_action(mapping.commands(target))
+                        target = mapping.positions({name: sent[f"{name}.pos"] for name in JOINTS})
+                    next_policy += 1 / 30
+                    if next_policy <= tick:
+                        next_policy = tick + 1 / 30
+                previous, previous_time = measured, tick
                 if args.trace:
-                    trace_frames.append(policy.history[-1].squeeze(0).permute(1, 2, 0).numpy().copy())
-                    trace_frame_times.append(tick - trace_start)
-                inference_ms.append(1000 * (time.monotonic() - start))
-                next_policy += 1 / 30
-                if next_policy <= tick:
-                    next_policy = tick + 1 / 30
-            if time.monotonic() - tick > 0.1:
-                raise RuntimeError("Joint-feedback step exceeded 100 ms; refusing a stale command")
-            target = policy.target(measured)
-            if args.execute:
-                sent = robot.send_action(mapping.commands(target))
-                target = mapping.positions({name: sent[f"{name}.pos"] for name in JOINTS})
-            previous, previous_time = measured, tick
-            if args.trace:
-                trace_steps.append(np.concatenate(([tick - trace_start], measured, target, policy.action)))
-            elapsed_steps.append(1000 * (time.monotonic() - tick))
-            next_tick += 1 / 120
-            remaining = next_tick - time.monotonic()
-            if remaining > 0:
-                time.sleep(remaining)
-            else:
-                missed += 1
-                next_tick = time.monotonic()
+                    trace_steps.append(
+                        np.concatenate(([tick - trace_start, len(goals)], measured, target, policy.action))
+                    )
+                elapsed_steps.append(1000 * (time.monotonic() - tick))
+                next_tick += 1 / 120
+                remaining = next_tick - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+                else:
+                    missed += 1
+                    next_tick = time.monotonic()
+            goals.append({"command": command.tolist(), "reached": reached, "seconds": time.monotonic() - goal_start})
+            i += 1
         completed = True
     finally:
         try:
-            camera.close()
+            # camera.close()
+            pass
         finally:
             try:
                 if robot.bus.is_connected:
@@ -356,24 +530,25 @@ def main():
                     with args.trace.open("xb") as trace_file:
                         np.savez_compressed(
                             trace_file,
-                            steps=np.asarray(trace_steps).reshape(-1, 19),
+                            steps=np.asarray(trace_steps).reshape(-1, 20),
                             columns=np.asarray(
-                                ["time_s"]
+                                ["time_s", "goal"]
                                 + [
                                     f"{kind}/{joint}"
                                     for kind in ("measured_rad", "target_rad", "action")
                                     for joint in JOINTS
                                 ]
                             ),
-                            rgb=np.asarray(trace_frames, dtype=np.float32),
-                            frame_time_s=np.asarray(trace_frame_times),
                             metadata=json.dumps(
                                 {
                                     "mode": "execute" if args.execute else "read_only",
                                     "bundle": str(args.bundle.resolve()),
                                     "joint_map": map_data,
                                     "effective_limits": mapping.limits.tolist(),
-                                    "action_scale": policy.scale.tolist(),
+                                    "max_step": args.max_step,
+                                    "tolerance": args.tolerance,
+                                    "goal_timeout": args.goal_timeout,
+                                    "goals": goals,
                                 }
                             ),
                         )
@@ -384,6 +559,8 @@ def main():
                 "mode": "execute" if args.execute else "read_only",
                 "control_steps": len(elapsed_steps),
                 "missed_120hz_deadlines": missed,
+                "goals_reached": f"{sum(goal['reached'] for goal in goals)}/{len(goals)}",
+                "goal_seconds": [round(goal["seconds"], 2) for goal in goals],
                 "control_work_ms_p50_p95": np.percentile(elapsed_steps, [50, 95]).tolist(),
                 "inference_ms_p50_p95": np.percentile(inference_ms, [50, 95]).tolist(),
             },
