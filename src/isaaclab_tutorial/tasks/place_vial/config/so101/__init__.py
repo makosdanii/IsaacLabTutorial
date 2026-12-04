@@ -6,6 +6,16 @@ _PACKAGE = "isaaclab_tutorial.tasks.place_vial.config.so101"
 
 # BEGIN lesson-01-registration
 # Complete task registration in the matching lesson.
+gym.register(
+    id="IsaacTutorial-Place-Vial-SO101",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{_PACKAGE}.env_cfg:SO101VialEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{_PACKAGE}.agents.rsl_rl_ppo_cfg:SO101StatePPORunnerCfg",
+        "default_agent": "rsl_rl",
+    },
+)
 # END lesson-01-registration
 
 # BEGIN lesson-06-camera-registration

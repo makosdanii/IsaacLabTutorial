@@ -21,9 +21,10 @@ class PlacementProgress:
         self.lifted = torch.zeros_like(self.grasped)
         self.inserted = torch.zeros_like(self.grasped)
         self.success = torch.zeros_like(self.grasped)
-        self.unsafe_rack_contact = torch.zeros_like(self.grasped)
+        # TODO: irrelevant for pick and release task
+        # self.unsafe_rack_contact = torch.zeros_like(self.grasped) 
+        # self.stable_count = torch.zeros(num_envs, dtype=torch.long, device=device)
         self.grasp_count = torch.zeros(num_envs, dtype=torch.long, device=device)
-        self.stable_count = torch.zeros(num_envs, dtype=torch.long, device=device)
         self.time_to_success = torch.full((num_envs,), -1, dtype=torch.long, device=device)
 
     def reset(self, env_ids: Sequence[int] | slice | torch.Tensor | None = None) -> None:
@@ -33,9 +34,9 @@ class PlacementProgress:
         self.lifted[ids] = False
         self.inserted[ids] = False
         self.success[ids] = False
-        self.unsafe_rack_contact[ids] = False
+        # self.unsafe_rack_contact[ids] = False
+        # self.stable_count[ids] = 0
         self.grasp_count[ids] = 0
-        self.stable_count[ids] = 0
         self.time_to_success[ids] = -1
 
     def update(
@@ -47,6 +48,11 @@ class PlacementProgress:
         step: torch.Tensor,
     ) -> torch.Tensor:
         """Latch milestones from the current physical state and return confirmed success."""
+        # TODO: refactor to avoid using the commented attributes. Revise the variables so the
+        # placement progress is a proper data layer for rewards of grasping and lifting to clear the rim height 
+        # from the least attempt and releasing it over the commanded basket, no rack is used.
+        # Progress simplified to ignore stable or unstable contact/insertion of the vial, success is latched one vial is in the right area,
+        # with the lowest point being within the basket, in arbitrary orientation.
         self.grasp_count.copy_(torch.where(holding, self.grasp_count + 1, torch.zeros_like(self.grasp_count)))
         self.grasped |= self.grasp_count >= self.grasp_steps
         self.lifted |= cleared

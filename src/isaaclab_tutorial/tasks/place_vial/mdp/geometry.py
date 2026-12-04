@@ -2,16 +2,6 @@
 
 import torch
 
-# Rack-local centers of the four open cells in workshop/rack.usda, in top_01..top_04 order.
-# The original opening remains the rack-frame origin; the collision lattice has a 60 mm pitch.
-RACK_HOLE_CENTERS = ((0.0, 0.0, 0.0), (0.060, 0.0, 0.0), (0.060, 0.060, 0.0), (0.0, 0.060, 0.0))
-
-
-def hole_relative_positions(rack_position: torch.Tensor) -> torch.Tensor:
-    """Return offsets to all four openings, preserving rack-local height: (..., 4, 3)."""
-    return rack_position.unsqueeze(-2) - rack_position.new_tensor(RACK_HOLE_CENTERS)
-
-
 def quat_conjugate_xyzw(quat: torch.Tensor) -> torch.Tensor:
     """Return the conjugate of an XYZW quaternion."""
     return torch.cat((-quat[..., :3], quat[..., 3:]), dim=-1)
@@ -35,12 +25,6 @@ def inside_bounds(point: torch.Tensor, lower: tuple[float, ...], upper: tuple[fl
     lo = point.new_tensor(lower)
     hi = point.new_tensor(upper)
     return ((point >= lo) & (point <= hi)).all(dim=-1)
-
-
-def vertical_alignment(quat_w: torch.Tensor) -> torch.Tensor:
-    """Return cap-up vial alignment in [0, 1]."""
-    axis = quat_w.new_tensor((0.0, 0.0, 1.0)).expand(quat_w.shape[0], -1)
-    return quat_rotate_xyzw(quat_w, axis)[..., 2].clamp(0.0, 1.0)
 
 
 def cylinder_lowest_offset(axis_z: torch.Tensor, axial_min: float, axial_max: float, radius: float) -> torch.Tensor:

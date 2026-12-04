@@ -9,7 +9,7 @@ import torch
 
 from isaaclab.managers import ManagerTermBase, RewardTermCfg
 
-from .geometry import hole_relative_positions, symmetric_axial_keypoint_error
+from .geometry import symmetric_axial_keypoint_error
 from .progress import placement_progress
 from .task import VIAL_AXIS_MAX, VIAL_AXIS_MIN, contact_force, grasp_center_w, vial_grasp_point_w, vial_in_rack
 
@@ -45,6 +45,8 @@ class approach_progress(ManagerTermBase):
         return torch.where(placement_progress(env).grasped, 0.0, progress.nan_to_num(0.0))
 
 
+# TODO: Insertion pose is arbitrary, as long as the vial is held so it's not bumping into the rim of the basket,
+# when grasped and lifted. So reward should score the rim being untouched by the vial while, not the vials orintation 
 def held_goal(env: ManagerBasedRLEnv, std: float = 0.10) -> torch.Tensor:
     """Bring the held vial to the insertion pose above the closest hole, until it is inserted.
 

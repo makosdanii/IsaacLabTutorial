@@ -39,6 +39,7 @@ def vial_in_rack_frame(env: ManagerBasedRLEnv) -> torch.Tensor:
     return vial_in_rack(env)[0]
 
 
+# TODO: only for future prototypes to optimize placement in the new bucket, no modification YET
 def placement_features(env: ManagerBasedRLEnv) -> torch.Tensor:
     """Distance to the nearest hole, lowest vial point above the rack, uprightness, and vial speed."""
     position, _, lowest = vial_in_rack(env)

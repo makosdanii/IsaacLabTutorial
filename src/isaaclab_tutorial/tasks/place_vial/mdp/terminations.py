@@ -12,16 +12,11 @@ import torch
 
 from isaaclab.managers import ManagerTermBase, TerminationTermCfg
 
-from .geometry import hole_relative_positions, inside_bounds
+from .geometry import inside_bounds
 from .progress import placement_progress
 from .task import (
-    HARD_RACK_IMPACT_FORCE,
-    INSERTION_RADIUS,
     RACK_CLEARANCE_HEIGHT,
     RACK_RIM_HEIGHT,
-    SEATED_LOWER,
-    SEATED_UPPER,
-    UPRIGHT_ALIGNMENT,
     VIAL_REST_HEIGHT,
     contact_force,
     gripper_openness,
@@ -35,7 +30,9 @@ from .task import (
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
 
-
+# TODO: Revise what is the simplest definition of vial in the basket without requiring the vial orientation to align with any holes
+# Vial inside the basket area to be released, if this results the vial object lowest point being below the basket rim height then success is confirmed
+# otherwise the vial is considered to be released outside the basket and the episode is terminated as a failure, new attempt necessary
 class placement_success(ManagerTermBase):
     """Update the task milestones every step and terminate once the vial is seated in any hole.
 

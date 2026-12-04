@@ -8,7 +8,7 @@ import torch
 
 from isaaclab.utils.math import quat_apply, quat_apply_inverse
 
-from .geometry import cylinder_lowest_offset, hole_relative_positions, rack_local_position, vertical_alignment
+from .geometry import cylinder_lowest_offset, rack_local_position
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -16,23 +16,18 @@ if TYPE_CHECKING:
 # Task geometry [m]. Rack quantities use the rack frame, whose origin is the first opening.
 VIAL_REST_HEIGHT = 0.052
 """Root height of a vial lying on the desk."""
+
 VIAL_AXIS_MIN, VIAL_AXIS_MAX, VIAL_RADIUS = -0.017, 0.100, 0.0177
 """Vial extent along its axis relative to the root, and its collision radius."""
+
 VIAL_GRASP_OFFSET = (0.0, 0.0, 0.093145)
 """Cap/shoulder point the jaws close on, in the vial frame."""
 FIXED_FINGERTIP_OFFSET = (-0.01289, -0.00022, -0.0986)
 MOVING_FINGERTIP_OFFSET = (-0.0068, -0.0766, 0.0189)
+
 RACK_RIM_HEIGHT = 0.073
 RACK_CLEARANCE_HEIGHT = RACK_RIM_HEIGHT + 0.008
 """A vial whose lowest point is this high above the rack base has been lifted clear of the rack."""
-INSERTION_RADIUS = 0.012
-"""A vial tip below the rim within this distance of a hole centre is in that hole (holes are 60 mm apart)."""
-UPRIGHT_ALIGNMENT = 0.90
-"""Cosine of the vial axis with vertical; about 26 degrees of tilt."""
-SEATED_LOWER, SEATED_UPPER = (-0.015, -0.015, 0.026), (0.015, 0.015, 0.040)
-"""Hole-relative box that contains a seated vial root but not a vial resting on the rim."""
-HARD_RACK_IMPACT_FORCE = 20.0
-"""Light rack guidance is expected during insertion; only larger vial/rack forces [N] count as impacts."""
 
 
 def contact_force(env: ManagerBasedRLEnv, sensor_name: str) -> torch.Tensor:
@@ -76,6 +71,10 @@ def vial_height(env: ManagerBasedRLEnv) -> torch.Tensor:
     return env.scene["vial"].data.root_pos_w.torch[:, 2] - env.scene.env_origins[:, 2]
 
 
+# TODO: the simplified basket placement task only needs to know if the vial is in the right area, so
+# the following functions can be simplified to ignore the rack frame and holes, and just check if the vial is
+# above the commanded basket area, in arbitrary orientation. The rack frame and holes are not used. (The basket is a single hole,
+# so the nearest hole distance is not needed, and the uprightness is not needed either, only to assert the settled vial being in the "hole".)
 def vial_in_rack(env: ManagerBasedRLEnv) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Rack-local vial root position, rack-local vial axis, and the vial's lowest rack-local height."""
     vial, rack = env.scene["vial"], env.scene["rack"]
@@ -89,11 +88,6 @@ def vial_in_rack(env: ManagerBasedRLEnv) -> tuple[torch.Tensor, torch.Tensor, to
     return position, axis, lowest
 
 
-def nearest_hole_distance(position: torch.Tensor) -> torch.Tensor:
-    """Horizontal distance [m] from a rack-local position to the closest hole centre."""
-    return torch.linalg.vector_norm(hole_relative_positions(position)[..., :2], dim=-1).amin(dim=-1)
-
-
 def gripper_openness(env: ManagerBasedRLEnv) -> torch.Tensor:
     """Measured jaw opening normalized to [0, 1] over the soft joint limits."""
     robot = env.scene["robot"]
@@ -101,8 +95,3 @@ def gripper_openness(env: ManagerBasedRLEnv) -> torch.Tensor:
     position = robot.data.joint_pos.torch[:, joint_id]
     lower, upper = robot.data.soft_joint_pos_limits.torch[:, joint_id].unbind(-1)
     return ((position - lower) / (upper - lower)).clamp(0.0, 1.0)
-
-
-def vial_upright(env: ManagerBasedRLEnv) -> torch.Tensor:
-    """Cosine of the vial axis with world vertical, clamped to [0, 1]."""
-    return vertical_alignment(env.scene["vial"].data.root_quat_w.torch)
