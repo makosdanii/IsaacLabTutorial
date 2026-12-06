@@ -11,11 +11,9 @@ from isaaclab.managers import ManagerTermBase, RewardTermCfg
 
 from .progress import placement_progress
 from .task import (
-    BASKET_INNER_HALF_EXTENT,
     BASKET_RIM_HEIGHT,
     contact_force,
     grasp_center_w,
-    vial_basket_offset,
     vial_grasp_point_w,
     vial_in_basket,
 )
@@ -53,15 +51,15 @@ def held_goal(env: ManagerBasedRLEnv, std: float = 0.10, contact_threshold: floa
     """Carry the held vial over the basket interior, in any orientation, until it is released there.
 
     Pays ``exp(-d / std)`` for the horizontal distance ``d`` of the vial's mid-point from the basket centre, but only
-    while the vial cannot hit the rim (its lowest point is above the rim, or it is over the interior) and it does not
-    touch the basket. There is deliberately no equivalent bump around the vial before the grasp: a policy whose grasp
-    is still unreliable learns to hover in it instead of attempting the grasp.
+    while the vial cannot hit the rim (its lowest point is above the rim, or the whole vial is over the interior) and
+    it does not touch the basket. A vial dangling across the wall with its tip below the rim earns nothing, so the
+    shaping agrees with the success test. There is deliberately no equivalent bump around the vial before the grasp:
+    a policy whose grasp is still unreliable learns to hover in it instead of attempting the grasp.
     """
-    position, axis, lowest = vial_in_basket(env)
-    offset = vial_basket_offset(position, axis)
-    clear = (lowest >= BASKET_RIM_HEIGHT) | (offset.abs().amax(dim=-1) < BASKET_INNER_HALF_EXTENT)
+    basket = vial_in_basket(env)
+    clear = (basket.lowest >= BASKET_RIM_HEIGHT) | basket.contained
     untouched = contact_force(env, "vial_basket_contact") < contact_threshold
-    reward = torch.exp(-torch.linalg.vector_norm(offset, dim=-1) / std) * (clear & untouched)
+    reward = torch.exp(-torch.linalg.vector_norm(basket.offset, dim=-1) / std) * (clear & untouched)
     progress = placement_progress(env)
     return torch.where(progress.grasped & ~progress.released, reward, 0.0)
 

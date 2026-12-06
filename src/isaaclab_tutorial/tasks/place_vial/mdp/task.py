@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import torch
 
@@ -75,8 +75,38 @@ def vial_height(env: ManagerBasedRLEnv) -> torch.Tensor:
     return env.scene["vial"].data.root_pos_w.torch[:, 2] - env.scene.env_origins[:, 2]
 
 
-def vial_in_basket(env: ManagerBasedRLEnv) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Basket-local vial root position, basket-local vial axis, and the vial's lowest basket-local height."""
+class VialBasketState(NamedTuple):
+    """The vial relative to the basket, in the basket frame, in any vial orientation.
+
+    Indexing keeps the old ``(position, axis, lowest)`` order, so ``vial_in_basket(env)[0]`` is still the position.
+    """
+
+    position: torch.Tensor
+    """Vial root position [m]: (N, 3)."""
+    axis: torch.Tensor
+    """Unit vial axis: (N, 3)."""
+    lowest: torch.Tensor
+    """Height of the vial's lowest point above the basket base [m]: (N,)."""
+    offset: torch.Tensor
+    """XY offset of the vial's mid-point from the interior centre [m]: (N, 2)."""
+    over_interior: torch.Tensor
+    """The mid-point is over the interior: (N,) bool. Loose: also true for a vial hooked over the wall."""
+    contained: torch.Tensor
+    """Both ends of the vial axis are over the interior, so no part of it lies across the wall: (N,) bool."""
+
+
+def vial_basket_offset(position: torch.Tensor, axis: torch.Tensor) -> torch.Tensor:
+    """XY offset [m] of the vial's mid-point from the basket centre, in any vial orientation: (N, 2)."""
+    midpoint = position + 0.5 * (VIAL_AXIS_MIN + VIAL_AXIS_MAX) * axis
+    return midpoint[:, :2] - midpoint.new_tensor(BASKET_CENTER)
+
+
+def vial_in_basket(env: ManagerBasedRLEnv) -> VialBasketState:
+    """Where the vial is relative to the basket interior; see :class:`VialBasketState`.
+
+    Containment uses the end-face centres of the vial axis, so a vial leaning on an inner wall (its rim, not its axis,
+    touching the wall) still counts as inside, while one lying across the wall does not.
+    """
     vial, basket = env.scene["vial"], env.scene["basket"]
     vial_pos, vial_quat = vial.data.root_pos_w.torch, vial.data.root_quat_w.torch
     basket_pos, basket_quat = basket.data.root_pos_w.torch, basket.data.root_quat_w.torch
@@ -85,16 +115,17 @@ def vial_in_basket(env: ManagerBasedRLEnv) -> tuple[torch.Tensor, torch.Tensor, 
         basket_quat, quat_apply(vial_quat, vial_pos.new_tensor((0.0, 0.0, 1.0)).expand_as(vial_pos))
     )
     lowest = position[:, 2] + cylinder_lowest_offset(axis[:, 2], VIAL_AXIS_MIN, VIAL_AXIS_MAX, VIAL_RADIUS)
-    return position, axis, lowest
-
-
-def vial_basket_offset(position: torch.Tensor, axis: torch.Tensor) -> torch.Tensor:
-    """XY offset [m] of the vial's mid-point from the basket centre, in any vial orientation: (N, 2).
-
-    The vial is over the interior when ``offset.abs().amax(-1) < BASKET_INNER_HALF_EXTENT``.
-    """
-    midpoint = position + 0.5 * (VIAL_AXIS_MIN + VIAL_AXIS_MAX) * axis
-    return midpoint[:, :2] - midpoint.new_tensor(BASKET_CENTER)
+    offset = vial_basket_offset(position, axis)
+    half_axis = 0.5 * (VIAL_AXIS_MAX - VIAL_AXIS_MIN) * axis[:, :2]
+    ends = torch.stack((offset - half_axis, offset + half_axis), dim=1)
+    return VialBasketState(
+        position=position,
+        axis=axis,
+        lowest=lowest,
+        offset=offset,
+        over_interior=offset.abs().amax(dim=-1) < BASKET_INNER_HALF_EXTENT,
+        contained=ends.abs().amax(dim=(1, 2)) < BASKET_INNER_HALF_EXTENT,
+    )
 
 
 def gripper_openness(env: ManagerBasedRLEnv) -> torch.Tensor:

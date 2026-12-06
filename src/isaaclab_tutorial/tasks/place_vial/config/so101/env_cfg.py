@@ -536,14 +536,14 @@ class SO101SceneCfg(InteractiveSceneCfg):
     moving_jaw_support = preset(default=None, sim2real=_jaw_support_sensor("moving_jaw_so101_v1"))
 
     basket = RigidObjectCfg(
-        prim_path="{ENV_REGEX_NS}/Basket",
+        prim_path="{ENV_REGEX_NS}/Rack",
         spawn=sim_utils.UsdFileCfg(usd_path=str(RACK_USD), func=_spawn_usd_with_contact_material),
         init_state=RigidObjectCfg.InitialStateCfg(pos=(0.18, 0.08, 0.04)),
     )
 
     vial_basket_contact = ContactSensorCfg(
         prim_path="{ENV_REGEX_NS}/Vial",
-        filter_prim_paths_expr=["{ENV_REGEX_NS}/Basket"],
+        filter_prim_paths_expr=["{ENV_REGEX_NS}/Rack"],
         history_length=4,
     )
     # END lesson-03-objects
@@ -609,7 +609,7 @@ class PolicyStateGroupCfg(ObsGroup):
     )
 
     vial_in_basket = ObsTerm(func=mdp.vial_in_basket_frame)
-    # placement = ObsTerm(func=mdp.placement_features)
+    placement = ObsTerm(func=mdp.placement_features)
     # Latched milestones make the once-per-episode milestone rewards Markov.
 # END lesson-05-policy-observations
 
@@ -739,8 +739,8 @@ class Sim2RealEventsCfg(EventsCfg):
             support_height_range=(0.0, 0.004),
         )
 
-    # # rack_material = _material_event(SceneEntityCfg("rack"), (0.2, 1.0))
-    # # support_material = _material_event(SceneEntityCfg("support"), (0.3, 1.3))
+    rack_material = _material_event(SceneEntityCfg("basket"), (0.2, 1.0))
+    support_material = _material_event(SceneEntityCfg("support"), (0.3, 1.3))
 
 
 # BEGIN lesson-05-rewards
@@ -831,7 +831,7 @@ class SO101VialEnvCfg(ManagerBasedRLEnvCfg):
     def __post_init__(self):
         self.decimation = 4
         # The measured shoulder response is slower, so sim2real attempts get more time.
-        self.episode_length_s = preset(default=20.0, sim2real=30.0)
+        self.episode_length_s = preset(default=30.0, sim2real=30.0) # edit#1 increase default to 30s
         self.is_finite_horizon = False
         self.sim.dt = 1.0 / 120.0
         self.sim.render_interval = self.decimation

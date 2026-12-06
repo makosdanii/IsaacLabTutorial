@@ -11,7 +11,7 @@ from isaaclab.managers import ManagerTermBase, ObservationTermCfg, SceneEntityCf
 from isaaclab.utils.images import CameraFrameStack
 
 from .progress import placement_progress
-from .task import jaw_contacts, vial_basket_offset, vial_in_basket
+from .task import jaw_contacts, vial_in_basket
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -36,16 +36,16 @@ def encoder_joint_target(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> t
 
 def vial_in_basket_frame(env: ManagerBasedRLEnv) -> torch.Tensor:
     """Vial root position in the basket frame [m]."""
-    return vial_in_basket(env)[0]
+    return vial_in_basket(env).position
 
 
 # TODO: only for future prototypes to optimize placement in the new bucket, no modification YET
 def placement_features(env: ManagerBasedRLEnv) -> torch.Tensor:
     """Horizontal distance to the basket centre, lowest vial point above the basket base, |axis z|, and vial speed."""
-    position, axis, lowest = vial_in_basket(env)
+    basket = vial_in_basket(env)
     speed = torch.linalg.vector_norm(env.scene["vial"].data.root_lin_vel_w.torch, dim=-1)
-    distance = torch.linalg.vector_norm(vial_basket_offset(position, axis), dim=-1)
-    return torch.stack((distance, lowest, axis[:, 2].abs(), speed), dim=-1)
+    distance = torch.linalg.vector_norm(basket.offset, dim=-1)
+    return torch.stack((distance, basket.lowest, basket.axis[:, 2].abs(), speed), dim=-1)
 
 
 def progress_flags(env: ManagerBasedRLEnv) -> torch.Tensor:
