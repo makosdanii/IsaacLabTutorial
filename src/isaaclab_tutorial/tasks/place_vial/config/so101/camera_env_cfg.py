@@ -4,7 +4,9 @@ It adds the wrist camera to :class:`~.env_cfg.SO101VialEnvCfg`. With ``presets=s
 physical randomization plus appearance and camera randomization.
 """
 
+import colorsys
 import math
+import random
 
 from isaaclab.assets import VisualMaterialCfg
 from isaaclab.managers import EventTermCfg as EventTerm
@@ -150,11 +152,27 @@ class CameraObservationsCfg:
 # END lesson-06-CameraObservationsCfg
 
 
-def _color_event(materials: str, color_range) -> EventTerm:
+def _hsv_choices(hsv_range, count: int = 256, seed: int = 0) -> dict:
+    """Pre-sample RGB colors uniformly from an HSV box, as a ``choices`` spec.
+
+    ``randomize_visual_material`` samples only RGB boxes or discrete choices, so the HSV box is sampled here once,
+    with a fixed seed, and converted to RGB. Hue is wrapped, so ``(0.9, ...)`` to ``(1.1, ...)`` spans red.
+    """
+    (h_lo, s_lo, v_lo), (h_hi, s_hi, v_hi) = hsv_range
+    rng = random.Random(seed)
+    return {
+        "choices": [
+            colorsys.hsv_to_rgb(rng.uniform(h_lo, h_hi) % 1.0, rng.uniform(s_lo, s_hi), rng.uniform(v_lo, v_hi))
+            for _ in range(count)
+        ]
+    }
+
+
+def _color_event(materials: str, hsv_range) -> EventTerm:
     return EventTerm(
         func=mdp.randomize_visual_material,
         mode="reset",
-        params={"materials": SceneEntityCfg(materials), "channels": {"color": color_range}},
+        params={"materials": SceneEntityCfg(materials), "channels": {"color": _hsv_choices(hsv_range)}},
     )
 
 
@@ -163,12 +181,12 @@ class CameraSim2RealEventsCfg(Sim2RealEventsCfg):
     """Sim2real physics plus appearance and wrist-camera mount variation."""
 
     # The printed-part material also binds the gripper; motors and pads keep their own materials.
-    rack_color = _color_event("rack_visual", (( 0.30, 0.20, 0.20), (0.50,0.25, 0.40)))
-    vial_body_color = _color_event("vial_body_visual", (( 0.0, 0.0, 0.9), (0.15,0.0, 1.0)))
-    vial_cap_color = _color_event("vial_cap_visual", (( 0.0, 0.0, 0.9), (0.15,0.0, 1.0)))
-    vial_label_color = _color_event("vial_label_visual", (( 0.0, 0.0, 0.9), (0.15,0.0, 1.0)))
-    desk_color = _color_event("desk_visual", (( 0.85, 0.0, 0.0), (1.0, 0.0, 0.15)))
-    robot_color = _color_event("robot_visual", (( 0.75, 0.0, 0.15), (0.85,1.0, 0.25)))
+    rack_color = _color_event("rack_visual", (( 0.30, 0.55, 0.45), (0.30,0.65, 0.55)))
+    vial_body_color = _color_event("vial_body_visual", (( 0.0, 0.0, 0.9), (0.0,0.0, 1.0)))
+    vial_cap_color = _color_event("vial_cap_visual", (( 0.0, 0.0, 0.9), (0.0,0.0, 1.0)))
+    vial_label_color = _color_event("vial_label_visual", (( 0.0, 0.0, 0.9), (0.0,0.0, 1.0)))
+    desk_color = _color_event("desk_visual", (( 0.0, 0.0, 0.0), (0.0, 0.0, 0.25)))
+    robot_color = _color_event("robot_visual", (( 0.0, 0.0, 0.5), (0.0,0.0, 0.75)))
     camera_mount = EventTerm(
         func=mdp.randomize_wrist_camera_mount,
         mode="reset",
