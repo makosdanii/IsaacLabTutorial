@@ -23,7 +23,7 @@ from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", required=True)
-    parser.add_argument("--id", default="wowrobo_follower")
+    parser.add_argument("--id", default="my_follower_arm")
     parser.add_argument("--joint-map", type=Path, required=True)
     parser.add_argument("--start-pose", type=Path, required=True)
     parser.add_argument("--watch", action="store_true")

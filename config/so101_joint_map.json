@@ -1,7 +1,7 @@
 {
   "verified": true,
   "units": "lerobot_degrees_and_gripper_percent",
-  "calibration_sha256": "22197c83da9c6b7955102ae75e36c368cd5dcfbb1a30726df6957100356ae798",
+  "calibration_sha256": "fbaa6512c15f924de4bac75502dca277eebfbde7ac2ba1ed9495d3f301a1c79d",
   "joints": {
     "shoulder_pan": {
       "scale": 0.017453292519943295,

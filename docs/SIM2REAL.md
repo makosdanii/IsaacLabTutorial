@@ -83,12 +83,12 @@ export SO101_JOINT_MAP=/absolute/path/to/joint_map.json
 
 ## 3. Robot calibration
 
-The scripts reuse LeRobot's saved calibration for robot id `wowrobo_follower`, which is stored at
-`~/.cache/huggingface/lerobot/calibration/robots/so_follower/wowrobo_follower.json`. No script
+The scripts reuse LeRobot's saved calibration for robot id `my_follower_arm`, which is stored at
+`~/.cache/huggingface/lerobot/calibration/robots/so_follower/my_follower_arm.json`. No script
 calibrates on its own. To recalibrate:
 
 ```bash
-uv run --script src/isaaclab_tutorial/utils/calibrate.py --robot.type=so101_follower --robot.port="$SO101_FOLLOWER_PORT" --robot.id=wowrobo_follower
+uv run --script src/isaaclab_tutorial/utils/calibrate.py --robot.type=so101_follower --robot.port="$SO101_FOLLOWER_PORT" --robot.id=my_follower_arm
 ```
 
 Calibration turns torque off, so support the arm first.

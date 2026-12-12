@@ -137,3 +137,90 @@ def test_diagnostic_hold_failure_releases_torque(operation):
     with pytest.raises(RuntimeError, match="Bus failed"):
         finish_motor_control(robot, hold=True)
     robot.bus.disconnect.assert_called_once_with(disable_torque=True)
+
+
+SCALE = np.array([0.033, 0.12, 0.07, 0.033, 0.033, 0.02])
+
+
+def run_locked(compensator, action, seconds, start=0.0, moving=()):
+    """Feed 120 Hz rows of a frozen arm (except joints in ``moving``) under a constant action."""
+    t = start
+    for row in range(int(seconds * 120)):
+        measured = np.zeros(6)
+        for index in moving:
+            measured[index] = np.radians(0.5) * row  # clearly moving
+        compensator.update(t, measured, action)
+        t += 1 / 120
+    return t
+
+
+def test_deadband_engages_raises_to_max_and_logs_failure():
+    from isaaclab_tutorial.utils.deploy import DeadbandCompensator
+
+    messages = []
+    c = DeadbandCompensator(SCALE, log=messages.append)
+    # Policy offsets |scale * action| stay below every step: 0.9, 1.7, 2.0, 0.9, 0.9, 0.8 deg.
+    action = np.array([0.5, -0.25, 0.5, -0.5, 0.5, -0.7])
+    run_locked(c, action, 0.4)
+    assert not c.deadband.any()  # window not yet full
+    run_locked(c, action, 0.2, start=0.4)
+    # Shoulder/elbow start at 3 deg, wrist_flex and gripper at 2 deg, wrist_roll is never touched.
+    np.testing.assert_allclose(c.deadband, [3, 3, 3, 2, 0, 2])
+    run_locked(c, action, 6.0, start=0.6)
+    np.testing.assert_allclose(c.deadband, [4, 4, 4, 4, 0, 4])
+    failed = [e["joint"] for e in c.events if "UNSUCCESSFUL" in e["event"]]
+    assert sorted(failed) == sorted(["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "gripper"])
+    assert len(failed) == 5  # logged once per lock, not every row
+    # Each raise waited a full window: 2 -> 2.5 -> 3 -> 3.5 -> 4 for the gripper.
+    gripper = [e["deadband_deg"] for e in c.events if e["joint"] == "gripper"]
+    assert gripper == [2.0, 2.5, 3.0, 3.5, 4.0, 4.0]
+    assert any("UNSUCCESSFUL" in m for m in messages)
+
+
+def test_deadband_ignores_moving_or_uncommanded_joints():
+    from isaaclab_tutorial.utils.deploy import DeadbandCompensator
+
+    c = DeadbandCompensator(SCALE, log=lambda m: None)
+    action = np.array([0.1, -0.25, 0.5, 0.0, 0.0, -0.5])  # pan and wrist_flex barely commanded
+    run_locked(c, action, 2.0, moving=(1,))  # shoulder_lift moves
+    assert c.deadband[0] == 0 and c.deadband[1] == 0 and c.deadband[3] == 0
+    assert c.deadband[2] > 0 and c.deadband[5] > 0
+    # Alternating commands are not a sustained push.
+    c2 = DeadbandCompensator(SCALE, log=lambda m: None)
+    t = 0.0
+    for row in range(240):
+        c2.update(t, np.zeros(6), np.full(6, 0.5 if row % 2 else -0.5))
+        t += 1 / 120
+    assert not c2.deadband.any()
+
+
+def test_target_minimum_step_only_raises_clear_commands():
+    p = policy()
+    p.action = np.array([0.5, -0.5, 0.1, 1.0, 0.5, -0.5])
+    step = np.radians([3, 3, 3, 2, 0, 2])
+    # An offset already larger than the step is kept.
+    np.testing.assert_allclose(p.target(np.zeros(6), np.radians([0.5, 0, 0, 0, 0, 0]))[0], 0.033 * 0.5)
+    target = p.target(np.zeros(6), step)
+    # pan/lift raised to +/-3 deg; elbow action 0.1 is below the threshold;
+    # wrist_flex 0.033 rad (1.89 deg) raised to 2 deg;
+    # wrist_roll has no step; gripper raised to -2 deg.
+    np.testing.assert_allclose(
+        target, [np.radians(3), -np.radians(3), 0.0033, np.radians(2), 0.0165, -np.radians(2)], atol=1e-12
+    )
+    np.testing.assert_allclose(p.target(np.zeros(6)), p.scale * p.action)
+
+
+def test_deadband_leaves_a_steady_large_offset_alone():
+    """Sim holds the elbow still with a ~3.8 deg offset; that is the trained behaviour, not a deadlock."""
+    from isaaclab_tutorial.utils.deploy import DeadbandCompensator
+
+    c = DeadbandCompensator(SCALE, log=lambda m: None)
+    action = np.zeros(6)
+    action[2] = -0.95  # 0.95 * 0.07 rad = 3.8 deg, above the 3 deg start
+    run_locked(c, action, 3.0)
+    assert not c.deadband.any() and not c.events
+    # A small offset on another joint still engages normally.
+    action = np.zeros(6)
+    action[5] = -1.0  # gripper 0.02 rad = 1.15 deg < 2 deg start -> engages
+    run_locked(c, action, 0.6, start=3.0)
+    assert c.deadband[5] == 2.0

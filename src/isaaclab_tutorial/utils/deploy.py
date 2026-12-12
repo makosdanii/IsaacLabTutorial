@@ -22,6 +22,7 @@ import argparse
 import hashlib
 import json
 import math
+import sys
 import threading
 import time
 from collections import deque
@@ -31,6 +32,109 @@ import numpy as np
 import torch
 
 JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
+
+# Servo deadband compensation (see DeadbandCompensator). First minimum step per joint [deg]; None leaves it alone.
+DEADBAND_START_DEG = {
+    "shoulder_pan": 3.0,
+    "shoulder_lift": 3.0,
+    "elbow_flex": 3.0,
+    "wrist_flex": 2.0,
+    "wrist_roll": None,
+    "gripper": 2.0,
+}
+DEADBAND_STEP_DEG = 0.5
+DEADBAND_MAX_DEG = 4.0
+LOCK_WINDOW_S = 0.5
+LOCK_RANGE_DEG = 0.1
+LOCK_MIN_ACTION = 0.2
+
+
+class DeadbandCompensator:
+    """Break joint deadlocks caused by relative targets smaller than the real servo's deadband.
+
+    A joint counts as locked when, for a full ``LOCK_WINDOW_S`` since its deadband last changed, it moved less than
+    ``LOCK_RANGE_DEG`` while the policy kept commanding it with ``|action| > LOCK_MIN_ACTION`` in one direction, and
+    the policy's own offset ``|scale * action|`` stayed below the step the compensator would apply next. That last
+    condition keeps it to small-target deadlocks: in simulation the trained policy also holds joints still with a
+    steady offset of several degrees (the elbow against gravity, about 3.8 deg), and those must not be pushed.
+
+    The first lock engages a minimum target step (``DEADBAND_START_DEG``); each further lock raises it by
+    ``DEADBAND_STEP_DEG`` up to ``DEADBAND_MAX_DEG``. A lock at the maximum is logged as a failed attempt (once per
+    lock). The step stays engaged after the joint moves again: the deadband is a property of the servo.
+    """
+
+    def __init__(
+        self,
+        scale: np.ndarray,
+        start_deg=DEADBAND_START_DEG,
+        step_deg=DEADBAND_STEP_DEG,
+        max_deg=DEADBAND_MAX_DEG,
+        log=None,
+    ):
+        self.scale_deg = np.degrees(np.asarray(scale, dtype=float))
+        self.start = np.array([np.nan if start_deg[name] is None else start_deg[name] for name in JOINTS])
+        self.step, self.max = step_deg, max_deg
+        self.deadband = np.zeros(6)  # current minimum step [deg]; 0 = not engaged
+        self.changed_at = np.full(6, -np.inf)  # time of the last deadband change (restarts the lock window)
+        self.failed = np.zeros(6, dtype=bool)
+        self.history: deque = deque()
+        self.events: list[dict] = []
+        self.log = log or (lambda message: print(message, file=sys.stderr, flush=True))
+
+    def _event(self, time_s: float, index: int, kind: str) -> None:
+        event = {
+            "time_s": round(time_s, 3),
+            "joint": JOINTS[index],
+            "event": kind,
+            "deadband_deg": self.deadband[index],
+        }
+        self.events.append(event)
+        self.log(f"[deadband] t={time_s:.2f}s {JOINTS[index]}: {kind} (minimum step {self.deadband[index]:.1f} deg)")
+
+    def update(self, time_s: float, measured: np.ndarray, action: np.ndarray) -> None:
+        self.history.append((time_s, np.degrees(measured), np.asarray(action, dtype=float).copy()))
+        while self.history and self.history[0][0] < time_s - LOCK_WINDOW_S:
+            self.history.popleft()
+        times = np.array([row[0] for row in self.history])
+        if times[-1] - times[0] < LOCK_WINDOW_S * 0.95:
+            return
+        positions = np.stack([row[1] for row in self.history])
+        actions = np.stack([row[2] for row in self.history])
+        still = positions.max(axis=0) - positions.min(axis=0) < LOCK_RANGE_DEG
+        pushed = (actions > LOCK_MIN_ACTION).all(axis=0) | (actions < -LOCK_MIN_ACTION).all(axis=0)
+        commanded = (np.abs(actions) * self.scale_deg).max(axis=0)  # policy's own offset [deg]
+        settled = times[0] >= self.changed_at  # the whole window ran with the current deadband
+        for index in range(6):
+            if np.isnan(self.start[index]):
+                continue
+            if not still[index]:
+                if self.failed[index]:
+                    self.failed[index] = False
+                    self._event(time_s, index, "moving again")
+                continue
+            if not (pushed[index] and settled[index]) or self.failed[index]:
+                continue
+            if self.deadband[index] == 0:
+                next_step = self.start[index]
+            else:
+                next_step = min(self.deadband[index] + self.step, self.max)
+            if commanded[index] >= next_step:
+                continue  # the policy already asks for at least that much: not a small-target deadlock
+            if self.deadband[index] == 0:
+                self.deadband[index] = self.start[index]
+                kind = "lock suspected, deadband engaged"
+            elif self.deadband[index] < self.max:
+                self.deadband[index] = min(self.deadband[index] + self.step, self.max)
+                kind = "still locked, deadband raised"
+            else:
+                self.failed[index] = True
+                self._event(time_s, index, f"UNSUCCESSFUL: still locked at the {self.max:.1f} deg maximum")
+                continue
+            self.changed_at[index] = time_s
+            self._event(time_s, index, kind)
+
+    def minimum_step_rad(self) -> np.ndarray:
+        return np.radians(self.deadband)
 
 
 def finish_motor_control(robot, *, hold: bool) -> None:
@@ -158,8 +262,13 @@ class VisualPolicy:
         self.action = output[0].clip(-1, 1).copy()
         return self.action
 
-    def target(self, measured: np.ndarray) -> np.ndarray:
-        return np.clip(measured + self.scale * self.action, self.mapping.limits[:, 0], self.mapping.limits[:, 1])
+    def target(self, measured: np.ndarray, minimum_step: np.ndarray | None = None) -> np.ndarray:
+        """Relative target; with ``minimum_step`` [rad], a clearly commanded offset is raised to at least that size."""
+        offset = self.scale * self.action
+        if minimum_step is not None:
+            raise_step = (np.abs(self.action) > LOCK_MIN_ACTION) & (np.abs(offset) < minimum_step)
+            offset = np.where(raise_step, np.sign(self.action) * minimum_step, offset)
+        return np.clip(measured + offset, self.mapping.limits[:, 0], self.mapping.limits[:, 1])
 
 
 class LatestCamera:
@@ -168,9 +277,18 @@ class LatestCamera:
     def __init__(self, device: str):
         import cv2
 
-        self.capture = cv2.VideoCapture(device, cv2.CAP_V4L2)
+        # OpenCV reads a string such as "0" as a file path, so digit strings become device indices.
+        source = int(device) if device.isdigit() else device
+        if sys.platform == "darwin":
+            backend = cv2.CAP_AVFOUNDATION
+        elif sys.platform.startswith("linux"):
+            backend = cv2.CAP_V4L2
+        else:
+            backend = cv2.CAP_ANY
+        self.capture = cv2.VideoCapture(source, backend)
         if not self.capture.isOpened():
-            raise RuntimeError(f"Cannot open camera {device}")
+            self.capture.release()
+            raise RuntimeError(f"Cannot open camera {device} (backend {backend})")
         self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         self.capture.set(cv2.CAP_PROP_FPS, 30)
@@ -199,12 +317,21 @@ class LatestCamera:
         stamp, rgb = self.latest
         if time.monotonic() - stamp > 0.1:
             raise RuntimeError("Camera receipt is stale by more than 100 ms")
+
+        import cv2
+
+        cv2.imshow("Camera", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        cv2.waitKey(1)
         return rgb
 
     def close(self):
         self.stop.set()
         self.thread.join(timeout=1)
         self.capture.release()
+
+        import cv2
+
+        cv2.destroyAllWindows()
 
 
 def main():
@@ -213,7 +340,7 @@ def main():
     parser.add_argument("--joint-map", type=Path, required=True)
     parser.add_argument("--port", required=True)
     parser.add_argument("--camera", default="/dev/video0")
-    parser.add_argument("--id", default="wowrobo_follower")
+    parser.add_argument("--id", default="my_follower_arm")
     parser.add_argument("--duration", type=float, default=30)
     parser.add_argument("--execute", action="store_true")
     parser.add_argument(
@@ -226,6 +353,11 @@ def main():
     )
     parser.add_argument(
         "--start-pose", type=Path, help="JSON position (six radians) and tolerance_rad; checked before motion"
+    )
+    parser.add_argument(
+        "--no-deadband",
+        action="store_true",
+        help="Disable servo deadband compensation (on by default with --execute; never active in a dry run)",
     )
     args = parser.parse_args()
     if not math.isfinite(args.duration) or args.duration <= 0:
@@ -261,6 +393,8 @@ def main():
     motors_configured = False
     completed = False
     trace_steps, trace_frames, trace_frame_times = [], [], []
+    # A dry run never moves the arm, so lock detection would only escalate on stale targets.
+    deadband = DeadbandCompensator(policy.scale) if args.execute and not args.no_deadband else None
     try:
         # Bus-only connect avoids configuring/torquing the arm in the default dry run.
         robot.bus.connect()
@@ -322,7 +456,9 @@ def main():
                     next_policy = tick + 1 / 30
             if time.monotonic() - tick > 0.1:
                 raise RuntimeError("Joint-feedback step exceeded 100 ms; refusing a stale command")
-            target = policy.target(measured)
+            if deadband is not None:
+                deadband.update(tick - trace_start, measured, policy.action)
+            target = policy.target(measured, None if deadband is None else deadband.minimum_step_rad())
             if args.execute:
                 sent = robot.send_action(mapping.commands(target))
                 target = mapping.positions({name: sent[f"{name}.pos"] for name in JOINTS})
@@ -374,6 +510,7 @@ def main():
                                     "joint_map": map_data,
                                     "effective_limits": mapping.limits.tolist(),
                                     "action_scale": policy.scale.tolist(),
+                                    "deadband_events": [] if deadband is None else deadband.events,
                                 }
                             ),
                         )
@@ -386,6 +523,12 @@ def main():
                 "missed_120hz_deadlines": missed,
                 "control_work_ms_p50_p95": np.percentile(elapsed_steps, [50, 95]).tolist(),
                 "inference_ms_p50_p95": np.percentile(inference_ms, [50, 95]).tolist(),
+                "deadband_deg": None
+                if deadband is None
+                else dict(zip(JOINTS, deadband.deadband.tolist(), strict=True)),
+                "deadband_unsuccessful": (
+                    None if deadband is None else [e["joint"] for e in deadband.events if "UNSUCCESSFUL" in e["event"]]
+                ),
             },
             indent=2,
         )
