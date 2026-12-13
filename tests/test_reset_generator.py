@@ -80,7 +80,7 @@ def test_real_robot_waypoints_cover_every_loaded_phase():
 def test_generator_lift_history_matches_physical_clearance():
     # Horizontal vials need their root one radius above the required lowest
     # point. The rack frame starts 40 mm above world zero.
-    root_threshold = 0.040 + RACK_CLEARANCE_HEIGHT + 0.0177
+    root_threshold = 0.040 + RACK_CLEARANCE_HEIGHT + 0.0175
     vial_pose = torch.tensor(
         [
             [0.0, 0.0, root_threshold - 1.0e-4, 0.0, 2**-0.5, 0.0, 2**-0.5],

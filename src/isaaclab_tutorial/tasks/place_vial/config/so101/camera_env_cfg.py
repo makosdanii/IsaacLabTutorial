@@ -45,8 +45,8 @@ def _camera_renderer_cfg() -> MultiBackendRendererCfg:
 
 # The camera renders an 80 x 60 overscan of the 64 x 48 policy view, so varied intrinsics still see real pixels.
 POLICY_IMAGE_SIZE = (48, 64)
-_FOCAL_LENGTH = 13.6
-_HORIZONTAL_APERTURE = 20.955 * 80 / 64
+_FOCAL_LENGTH = 2.8
+_HORIZONTAL_APERTURE = 7.431 * 80 / 64
 WRIST_FOCAL_LENGTH_PIXELS = 80 * _FOCAL_LENGTH / _HORIZONTAL_APERTURE
 
 
@@ -73,7 +73,6 @@ class SO101CameraSceneCfg(SO101SceneCfg):
     desk_visual = VisualMaterialCfg(prim_path="{ENV_REGEX_NS}/Desk/Looks/Wood", spawn=None)
     rack_visual = VisualMaterialCfg(prim_path="{ENV_REGEX_NS}/Rack/WorkshopVisual/Looks/OmniPBR", spawn=None)
     vial_body_visual = VisualMaterialCfg(prim_path="{ENV_REGEX_NS}/Vial/Looks/Vial_plastic", spawn=None)
-    vial_cap_visual = VisualMaterialCfg(prim_path="{ENV_REGEX_NS}/Vial/Looks/Vial_cap", spawn=None)
     vial_label_visual = VisualMaterialCfg(prim_path="{ENV_REGEX_NS}/Vial/Looks/Label", spawn=None)
 
     def __post_init__(self):
@@ -181,9 +180,8 @@ class CameraSim2RealEventsCfg(Sim2RealEventsCfg):
     """Sim2real physics plus appearance and wrist-camera mount variation."""
 
     # The printed-part material also binds the gripper; motors and pads keep their own materials.
-    rack_color = _color_event("rack_visual", (( 0.30, 0.55, 0.45), (0.30,0.65, 0.55)))
+    rack_color = _color_event("rack_visual", (( 0.25, 0.55, 0.45), (0.25,0.65, 0.55)))
     vial_body_color = _color_event("vial_body_visual", (( 0.0, 0.0, 0.9), (0.0,0.0, 1.0)))
-    vial_cap_color = _color_event("vial_cap_visual", (( 0.0, 0.0, 0.9), (0.0,0.0, 1.0)))
     vial_label_color = _color_event("vial_label_visual", (( 0.0, 0.0, 0.9), (0.0,0.0, 1.0)))
     desk_color = _color_event("desk_visual", (( 0.0, 0.0, 0.0), (0.0, 0.0, 0.25)))
     robot_color = _color_event("robot_visual", (( 0.0, 0.0, 0.5), (0.0,0.0, 0.75)))

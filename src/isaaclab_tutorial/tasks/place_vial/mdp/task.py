@@ -8,7 +8,7 @@ import torch
 
 from isaaclab.utils.math import quat_apply, quat_apply_inverse
 
-from .geometry import cylinder_lowest_offset, rack_local_position
+from .geometry import VIAL_AXIS_MAX, VIAL_AXIS_MIN, VIAL_RADIUS, cylinder_lowest_offset, rack_local_position
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -17,11 +17,8 @@ if TYPE_CHECKING:
 VIAL_REST_HEIGHT = 0.052
 """Root height of a vial lying on the desk."""
 
-VIAL_AXIS_MIN, VIAL_AXIS_MAX, VIAL_RADIUS = -0.017, 0.100, 0.0177
-"""Vial extent along its axis relative to the root, and its collision radius."""
-
 VIAL_GRASP_OFFSET = (0.0, 0.0, 0.093145)
-"""Cap/shoulder point the jaws close on, in the vial frame."""
+"""Point near the top of the cylinder the jaws close on, in the vial frame."""
 FIXED_FINGERTIP_OFFSET = (-0.01289, -0.00022, -0.0986)
 MOVING_FINGERTIP_OFFSET = (-0.0068, -0.0766, 0.0189)
 
@@ -64,7 +61,7 @@ def grasp_center_w(env: ManagerBasedRLEnv) -> torch.Tensor:
 
 
 def vial_grasp_point_w(env: ManagerBasedRLEnv) -> torch.Tensor:
-    """The cap/shoulder point of the vial in the world frame [m]."""
+    """The grasp point near the top of the vial in the world frame [m]."""
     vial = env.scene["vial"]
     pos, quat = vial.data.root_pos_w.torch, vial.data.root_quat_w.torch
     return pos + quat_apply(quat, pos.new_tensor(VIAL_GRASP_OFFSET).expand_as(pos))

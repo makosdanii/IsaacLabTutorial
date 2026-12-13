@@ -126,14 +126,13 @@ def _spawn_usd_with_contact_material(
     prim = spawn_from_usd(prim_path, cfg, translation=translation, orientation=orientation, **kwargs)
     _bind_workshop_contact_material(prim, prim_path)
     if getattr(cfg, "randomize_diameters", False):
-        prim.CreateAttribute("tutorial:bodyDiameterRange", Sdf.ValueTypeNames.Float2).Set(Gf.Vec2f(0.0284, 0.0294))
-        prim.CreateAttribute("tutorial:capDiameterRange", Sdf.ValueTypeNames.Float2).Set(Gf.Vec2f(0.0349, 0.0359))
+        prim.CreateAttribute("tutorial:diameterRange", Sdf.ValueTypeNames.Float2).Set(Gf.Vec2f(0.0345, 0.0355))
     return prim
 
 
 @configclass
 class VialSpawnCfg(sim_utils.UsdFileCfg):
-    """Measured vial; optional per-world diameter variation during Newton construction."""
+    """Cylindrical vial (35 mm x 100 mm); optional per-world diameter variation during Newton construction."""
 
     func = _spawn_usd_with_contact_material
     randomize_diameters: bool = False
@@ -169,27 +168,22 @@ def _initialize_contacts(_event: PhysicsEvent) -> None:
     builder = sim.get_or_create_backend(NewtonBuilderCfg(physics_cfg=sim.cfg.physics))
 
     vial_prim = sim.stage.GetPrimAtPath("/World/envs/env_0/Vial")
-    body_range = vial_prim.GetAttribute("tutorial:bodyDiameterRange").Get() if vial_prim else None
-    cap_range = vial_prim.GetAttribute("tutorial:capDiameterRange").Get() if vial_prim else None
-    if body_range is not None and cap_range is not None:
+    diameter_range = vial_prim.GetAttribute("tutorial:diameterRange").Get() if vial_prim else None
+    if diameter_range is not None:
         samples = {}
         for index, label in enumerate(builder.shape_label):
             if "/Vial/" not in label:
                 continue
             world = builder.shape_world[index]
             if world not in samples:
-                u, v = torch.rand(2).tolist()
-                samples[world] = (
-                    body_range[0] + u * (body_range[1] - body_range[0]),
-                    cap_range[0] + v * (cap_range[1] - cap_range[0]),
-                )
-            body, cap = samples[world]
+                samples[world] = diameter_range[0] + torch.rand(1).item() * (diameter_range[1] - diameter_range[0])
+            diameter = samples[world]
             scale = list(builder.shape_scale[index])
             name = label.rsplit("/", 1)[-1]
-            if name in ("body_collider", "bottom_collider", "cap_collider"):
-                scale[0] = (cap if name == "cap_collider" else body) / 2
-            elif name in ("Mesh", "Mesh_001", "Mesh_002", "Label"):
-                factor = body / 0.0289 if name in ("Mesh_002", "Label") else cap / 0.0354
+            if name == "body_collider":
+                scale[0] = diameter / 2
+            elif name in ("body_visual", "Label"):
+                factor = diameter / 0.035
                 scale[0] *= factor
                 scale[1] *= factor
             builder.shape_scale[index] = tuple(scale)
@@ -211,7 +205,7 @@ def _initialize_contacts(_event: PhysicsEvent) -> None:
         for shape_index in range(num_shapes):
             attribute.values[shape_index] = value
 
-    # The vial's cap is wider than its body, so on its side it rolls in circles unless the desk resists rolling.
+    # The vial is a plain cylinder, so on its side it rolls freely unless the desk resists rolling.
     rolling = (_ROLLING_FRICTION, _ROLLING_FRICTION)
     torsional = (_TORSIONAL_FRICTION, _TORSIONAL_FRICTION)
     support = sim.stage.GetPrimAtPath("/World/envs/env_0/Support")
@@ -558,14 +552,14 @@ class ActionsCfg:
         joint_names=ARM_JOINTS,
         preserve_order=True,
         # Small offsets stall the real shoulder and elbow, so sim2real gives them larger steps.
-        scale=preset(
+      scale=preset(
             default=0.033,
             sim2real={
-                "shoulder_pan": 0.033,
+                "shoulder_pan": 0.04,
                 "shoulder_lift": 0.12,
                 "elbow_flex": 0.07,
-                "wrist_flex": 0.033,
-                "wrist_roll": 0.033,
+                "wrist_flex": 0.04,
+                "wrist_roll": 0.04,
             },
         ),
         use_zero_offset=True,
@@ -576,7 +570,7 @@ class ActionsCfg:
         asset_name="robot",
         joint_names=["gripper"],
         # Avoid opening a grasp rapidly from a small policy bias.
-        scale=0.02,
+        scale=0.04,
         use_zero_offset=True,
         debug_vis=True
     )

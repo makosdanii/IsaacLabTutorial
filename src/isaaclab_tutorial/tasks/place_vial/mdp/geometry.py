@@ -2,6 +2,9 @@
 
 import torch
 
+VIAL_AXIS_MIN, VIAL_AXIS_MAX, VIAL_RADIUS = 0.0, 0.100, 0.0175
+"""Vial extent along its axis relative to the root (base centre), and its radius [m]."""
+
 
 def quat_conjugate_xyzw(quat: torch.Tensor) -> torch.Tensor:
     """Return the conjugate of an XYZW quaternion."""
@@ -71,7 +74,7 @@ def tabletop_vial_overlaps_rack(
 ) -> torch.Tensor:
     """Conservative XY overlap of a vial lying on the desk with the rack's base, for reset sampling.
 
-    The vial body and cap are tested separately against the base with the separating-axis test.
+    The vial cylinder is tested against the base with the separating-axis test.
     """
     position = rack_local_position(vial_pose[:, :3], rack_pose[:, :3], rack_pose[:, 3:])
     world_axis = quat_rotate_xyzw(vial_pose[:, 3:], vial_pose.new_tensor((0.0, 0.0, 1.0)).expand(len(vial_pose), -1))
@@ -82,7 +85,7 @@ def tabletop_vial_overlaps_rack(
     deck_center = position.new_tensor((0.0301682871, 0.0301424648))
     deck_half = position.new_tensor((0.06 + clearance, 0.06 + clearance))
     overlaps = torch.zeros(len(position), device=position.device, dtype=torch.bool)
-    for lower, upper, radius in ((-0.01725, 0.086612839, 0.0147), (0.08676, 0.09953, 0.01795)):
+    for lower, upper, radius in ((VIAL_AXIS_MIN, VIAL_AXIS_MAX, VIAL_RADIUS),):
         delta = position[:, :2] + axis[:, :2] * ((lower + upper) / 2) - deck_center
         half_length = (upper - lower) / 2 * length + radius * axis[:, 2].abs()
         xy_overlap = (delta.abs() <= deck_half + along.abs() * half_length[:, None] + across.abs() * radius).all(-1)

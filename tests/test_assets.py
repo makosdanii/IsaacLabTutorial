@@ -12,19 +12,17 @@ def test_all_declared_assets_exist():
     assert validate_assets() == []
 
 
-def test_vial_preserves_visual_mesh_and_measured_collision_dimensions():
+def test_vial_is_a_plain_35mm_by_100mm_cylinder():
     import pytest
     from pxr import Usd, UsdGeom
 
     stage = Usd.Stage.Open(str(VIAL_USD))
     body = UsdGeom.Cylinder(stage.GetPrimAtPath("/Vial/body_collider"))
-    cap = UsdGeom.Cylinder(stage.GetPrimAtPath("/Vial/cap_collider"))
-    bottom = UsdGeom.Sphere(stage.GetPrimAtPath("/Vial/bottom_collider"))
-    assert 2 * body.GetRadiusAttr().Get() == pytest.approx(0.0289)
-    assert 2 * cap.GetRadiusAttr().Get() == pytest.approx(0.0354)
-    assert bottom.GetRadiusAttr().Get() == pytest.approx(body.GetRadiusAttr().Get())
-    assert cap.GetHeightAttr().Get() == pytest.approx(0.01277)
-    assert UsdGeom.Mesh(stage.GetPrimAtPath("/Vial/Mesh_002"))
+    assert 2 * body.GetRadiusAttr().Get() == pytest.approx(0.035)
+    assert body.GetHeightAttr().Get() == pytest.approx(0.1)
+    assert UsdGeom.Mesh(stage.GetPrimAtPath("/Vial/body_visual"))
+    for removed in ("cap_collider", "bottom_collider"):
+        assert not stage.GetPrimAtPath(f"/Vial/{removed}")
 
 
 def test_text_usd_dependencies_resolve():
